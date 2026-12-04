@@ -1,16 +1,19 @@
 import { createContext } from "react";
-import type { Session, User } from "@supabase/supabase-js";
+
+export interface AuthUser {
+    id: string;
+    name: string;
+    email: string;
+    email_verified_at: string | null;
+}
 
 export interface AuthContextValue {
-    session: Session | null;
-    user: User | null;
+    user: AuthUser | null;
     loading: boolean;
-    /** Re-checks the login (catches sign-ins from another tab). */
     refresh: () => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextValue>({
-    session: null,
     user: null,
     loading: true,
     refresh: async () => {},

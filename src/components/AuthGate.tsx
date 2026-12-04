@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { supabase } from "../lib/supabaseClient";
+import { api, ApiError } from "../lib/apiClient";
 import { ThemeToggle } from "./ThemeToggle";
-
-type Status = "idle" | "sending" | "sent" | "error";
 
 function maskEmail(email: string): string {
     const [local, domain] = email.split("@");
@@ -14,14 +12,12 @@ function maskEmail(email: string): string {
 
 export function AuthGate({ onBack }: { onBack?: () => void }) {
     const [email, setEmail] = useState("");
-    const [status, setStatus] = useState<Status>("idle");
+    const [sent, setSent] = useState(false);
+    const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const [code, setCode] = useState("");
-    const [verifying, setVerifying] = useState(false);
     const [cooldown, setCooldown] = useState(0);
     const cooldownTimer = useRef<number | null>(null);
     const emailEmpty = !email.trim();
-    const busy = status === "sending";
 
     useEffect(
         () => () => {
@@ -32,41 +28,29 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
         [],
     );
 
-    // Code-only login: request a code, type it here. No links, no passwords.
-    async function verifyCode(e?: FormEvent) {
+    async function sendLink(e?: FormEvent) {
         e?.preventDefault();
-        const token = code.trim();
-        if (token.length < 6 || verifying) return;
-        setVerifying(true);
+        if (!email.trim() || busy) return;
+        setBusy(true);
         setError("");
-        const { error: verifyError } = await supabase.auth.verifyOtp({
-            email: email.trim(),
-            token,
-            type: "email",
-        });
-        setVerifying(false);
-        if (verifyError) {
-            setError(verifyError.message);
-            return;
-        }
-        // Good code signs straight in.
-    }
 
-    async function handleSubmit(e: FormEvent) {
-        e.preventDefault();
-        if (!email.trim()) return;
-        setStatus("sending");
-        setError("");
-        setCode("");
-        const { error: otpError } = await supabase.auth.signInWithOtp({
-            email: email.trim(),
-        });
-        if (otpError) {
-            setError(otpError.message);
-            setStatus("error");
-        } else {
-            setStatus("sent");
+        try {
+            await api("/auth/magic-link", {
+                method: "post",
+                data: { email: email.trim() },
+            });
+            setSent(true);
             startCooldown();
+        } catch (err) {
+            setError(
+                err instanceof ApiError && err.status === 429
+                    ? "Too many attempts — try again in a minute."
+                    : err instanceof Error
+                      ? err.message
+                      : "Something went wrong.",
+            );
+        } finally {
+            setBusy(false);
         }
     }
 
@@ -88,23 +72,6 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                 return c - 1;
             });
         }, 1000);
-    }
-
-    async function resendCode() {
-        if (cooldown > 0 || busy) return;
-        setStatus("sending");
-        setError("");
-        setCode("");
-        const { error: otpError } = await supabase.auth.signInWithOtp({
-            email: email.trim(),
-        });
-        if (otpError) {
-            setError(otpError.message);
-            setStatus("error");
-        } else {
-            setStatus("sent");
-            startCooldown();
-        }
     }
 
     return (
@@ -138,11 +105,9 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                         ‹ back
                     </button>
                 )}
-                {status === "error" && error && (
-                    <p className="alert-error mb-5 mt-5 text-left">{error}</p>
-                )}
+                {error && <p className="alert-error mb-5 mt-5 text-left">{error}</p>}
 
-                {status === "sent" ? (
+                {sent ? (
                     <div className="card mt-6 flex flex-col items-center px-6 py-8 text-center">
                         <span
                             className="flex h-12 w-12 items-center justify-center rounded-full"
@@ -165,52 +130,25 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                             </svg>
                         </span>
                         <p className="section-title mt-4" style={{ fontSize: "1.1rem" }}>
-                            Enter your code
+                            Check your email
                         </p>
                         <p className="meta mt-2" style={{ fontSize: "0.875rem" }}>
-                            Sent to{" "}
+                            We sent a sign-in link to{" "}
                             <strong style={{ color: "var(--text)" }}>
                                 {maskEmail(email.trim())}
-                            </strong>{" "}
-                            — check spam, it expires soon.
+                            </strong>
+                            . Click it to sign in. The link expires in 15 minutes.
                         </p>
-                        <form onSubmit={verifyCode} className="mt-5 flex w-full flex-col gap-3">
-                            <input
-                                value={code}
-                                onChange={(e) =>
-                                    setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                                }
-                                inputMode="numeric"
-                                autoComplete="one-time-code"
-                                placeholder="6-digit code"
-                                aria-label="6-digit code from the email"
-                                className="field w-full text-center"
-                                style={{ letterSpacing: "0.2em" }}
-                            />
-                            <button
-                                type="submit"
-                                disabled={code.trim().length < 6 || verifying}
-                                className="btn btn-primary w-full font-semibold"
-                                style={{
-                                    borderRadius: "999px",
-                                    padding: "0.65rem 1rem",
-                                    fontSize: "0.9375rem",
-                                }}
-                            >
-                                {verifying ? "Verifying…" : "Verify"}
-                            </button>
-                        </form>
-                        {error && <p className="alert-error mt-3 w-full text-left">{error}</p>}
                         <p className="meta mt-4" style={{ fontSize: "0.8125rem" }}>
-                            No code yet?{" "}
+                            No link yet?{" "}
                             <button
                                 type="button"
-                                onClick={resendCode}
-                                disabled={cooldown > 0 || busy}
+                                onClick={() => sendLink()}
+                                disabled={busy || cooldown > 0}
                                 className="link-btn"
                                 style={{ fontSize: "inherit" }}
                             >
-                                {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend code"}
+                                {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend link"}
                             </button>
                         </p>
                     </div>
@@ -237,7 +175,7 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                         >
                             Your journal, prayers, and readings are waiting.
                         </p>
-                        <form onSubmit={handleSubmit} className="mt-7 flex w-full flex-col gap-3">
+                        <form onSubmit={sendLink} className="mt-7 flex w-full flex-col gap-3">
                             <input
                                 type="email"
                                 required
@@ -258,44 +196,15 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                                     fontSize: "0.9375rem",
                                 }}
                             >
-                                {status === "sending" ? "Sending…" : "Continue"}
+                                {busy ? "Sending…" : "Continue"}
                             </button>
                         </form>
                         <p className="meta mt-8" style={{ fontSize: "0.8125rem" }}>
-                            We&apos;ll email you a 6-digit code — no password to remember.
+                            We&apos;ll email you a sign-in link — no password to remember.
                         </p>
                     </>
                 )}
             </div>
-            {verifying && (
-                <div
-                    role="status"
-                    aria-label="Verifying code"
-                    style={{
-                        position: "fixed",
-                        inset: 0,
-                        zIndex: 200,
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: "0.9rem",
-                        background: "var(--bg)",
-                    }}
-                >
-                    <img
-                        src="/favicon.png"
-                        alt=""
-                        width={64}
-                        height={64}
-                        style={{ borderRadius: "16px" }}
-                    />
-                    <p className="section-title" style={{ fontSize: "1.25rem" }}>
-                        Hedraios
-                    </p>
-                    <span className="spinner" />
-                </div>
-            )}
         </section>
     );
 }

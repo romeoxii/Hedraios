@@ -1,11 +1,10 @@
-import { supabase } from "./supabaseClient";
+import { api } from "./apiClient";
 
 export const MAX_IMAGES_PER_ENTRY = 6;
 const MAX_DIMENSION = 1600;
 const JPEG_QUALITY = 0.82;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-export const ENTRY_IMAGES_BUCKET = "entry-images";
 export type EntryImageKind = "entry" | "reading";
 
 function extFor(file: File, blob: Blob): string {
@@ -49,44 +48,31 @@ export async function compressImage(file: File): Promise<Blob> {
     return blob ?? file;
 }
 
-function pathFor(userId: string, kind: EntryImageKind, ownerId: string, file: File, blob: Blob) {
-    const rand =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-    return `${userId}/${kind}/${ownerId}/${rand}.${extFor(file, blob)}`;
-}
-
-function pathFromUrl(url: string): string | null {
-    const marker = `${ENTRY_IMAGES_BUCKET}/`;
-    const idx = url.indexOf(marker);
-    if (idx === -1) return null;
-    return decodeURIComponent(url.slice(idx + marker.length).split("?")[0]);
-}
-
 /** Uploads one image. Owner id is the remote uuid when synced, else `local-<id>`. */
 export async function uploadEntryImage(
-    userId: string,
-    kind: EntryImageKind,
-    ownerId: string,
+    _userId: string,
+    _kind: EntryImageKind,
+    _ownerId: string,
     file: File,
 ): Promise<string> {
     const blob = await compressImage(file);
-    const path = pathFor(userId, kind, ownerId, file, blob);
-    const { error } = await supabase.storage
-        .from(ENTRY_IMAGES_BUCKET)
-        .upload(path, blob, { contentType: blob.type || file.type, upsert: false });
-    if (error) throw error;
-    const { data } = supabase.storage.from(ENTRY_IMAGES_BUCKET).getPublicUrl(path);
-    // Private bucket: public URL works once a permissive SELECT policy exists;
-    // otherwise callers can swap this for createSignedUrl.
-    return data.publicUrl;
+
+    const form = new FormData();
+    form.append("image", blob, `image.${extFor(file, blob)}`);
+
+    const { url } = await api<{ path: string; url: string }>("/images", {
+        method: "post",
+        data: form,
+    });
+
+    return url;
 }
 
 /** Best-effort removal from storage. Never throws. */
 export async function deleteEntryImage(url: string): Promise<void> {
-    const path = pathFromUrl(url);
-    if (!path) return;
-    const { error } = await supabase.storage.from(ENTRY_IMAGES_BUCKET).remove([path]);
-    if (error) console.warn("[hedraios] image delete failed:", error.message);
+    try {
+        await api<void>("/images", { method: "delete", data: { path: url } });
+    } catch (err) {
+        console.warn("[hedraios] image delete failed:", err instanceof Error ? err.message : err);
+    }
 }

@@ -1,6 +1,6 @@
 import { db } from "./db";
 import type { JournalEntry, Prayer, Reading } from "./db";
-import { supabase } from "./supabaseClient";
+import { api, ApiError } from "./apiClient";
 
 interface EntryRow {
     id: string;
@@ -16,32 +16,37 @@ function nowIso() {
     return new Date().toISOString();
 }
 
-async function insertEntryRemote(
-    userId: string,
-    entry: JournalEntry,
-): Promise<{ id: string; created_at: string }> {
-    const { data, error } = await supabase
-        .from("entries")
-        .insert({
-            user_id: userId,
+interface ListResponse<T> {
+    rows: T[];
+    complete: boolean;
+}
+
+async function deleteRemote(path: string): Promise<void> {
+    try {
+        await api<void>(path, { method: "delete" });
+    } catch (err) {
+        if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    }
+}
+
+async function insertEntryRemote(entry: JournalEntry): Promise<{ id: string; created_at: string }> {
+    const row = await api<EntryRow>("/entries", {
+        method: "post",
+        data: {
             body: entry.body,
             mood: entry.mood ?? null,
             tags: entry.tags,
             image_urls: entry.image_urls ?? [],
-        })
-        .select("id, created_at")
-        .single();
-    if (error) throw error;
-    return {
-        id: data.id as string,
-        created_at: (data.created_at as string) ?? entry.created_at,
-    };
+            created_at: entry.created_at,
+        },
+    });
+
+    return { id: row.id, created_at: row.created_at };
 }
 
 /** Sends unsent changes up. Failures bubble up. */
 export async function pushEntries(userId: string): Promise<void> {
-    // Deletes go first. Never-sent stuff skips the net; the rest gets
-    // removed online, then dropped here.
+    // Deletes go first. Never-sent stuff skips the net; the rest gets removed online, then dropped here.
     const tombstones = await db.entries
         .where("user_id")
         .equals(userId)
@@ -50,8 +55,7 @@ export async function pushEntries(userId: string): Promise<void> {
 
     for (const tomb of tombstones) {
         if (tomb.remote_id) {
-            const { error } = await supabase.from("entries").delete().eq("id", tomb.remote_id);
-            if (error) throw error;
+            await deleteRemote(`/entries/${tomb.remote_id}`);
         }
         await db.entries.delete(tomb.id!);
     }
@@ -64,35 +68,35 @@ export async function pushEntries(userId: string): Promise<void> {
 
     for (const entry of pending) {
         if (entry.remote_id) {
-            const { data, error } = await supabase
-                .from("entries")
-                .update({
-                    body: entry.body,
-                    mood: entry.mood ?? null,
-                    tags: entry.tags,
-                    image_urls: entry.image_urls ?? [],
-                })
-                .eq("id", entry.remote_id)
-                .select("id");
-            if (error) throw error;
-            const touched = ((data ?? []) as { id: string }[]).length;
-            if (touched === 0) {
+            try {
+                await api(`/entries/${entry.remote_id}`, {
+                    method: "patch",
+                    data: {
+                        body: entry.body,
+                        mood: entry.mood ?? null,
+                        tags: entry.tags,
+                        image_urls: entry.image_urls ?? [],
+                    },
+                });
+
+                await db.entries.update(entry.id!, {
+                    dirty: 0,
+                    updated_at: nowIso(),
+                });
+            } catch (err) {
+                if (!(err instanceof ApiError) || err.status !== 404) throw err;
+
                 // Gone online (deleted elsewhere) — re-save it so the offline edit survives.
-                const fresh = await insertEntryRemote(userId, entry);
+                const fresh = await insertEntryRemote(entry);
                 await db.entries.update(entry.id!, {
                     remote_id: fresh.id,
                     created_at: fresh.created_at,
                     dirty: 0,
                     updated_at: nowIso(),
                 });
-            } else {
-                await db.entries.update(entry.id!, {
-                    dirty: 0,
-                    updated_at: nowIso(),
-                });
             }
         } else {
-            const fresh = await insertEntryRemote(userId, entry);
+            const fresh = await insertEntryRemote(entry); // ← first upload
             await db.entries.update(entry.id!, {
                 remote_id: fresh.id,
                 created_at: fresh.created_at,
@@ -105,15 +109,8 @@ export async function pushEntries(userId: string): Promise<void> {
 
 /** Pulls the online list down. Offline edits trumps whats in DB. */
 export async function pullEntries(userId: string): Promise<void> {
-    const { data, error } = await supabase
-        .from("entries")
-        .select("id, user_id, body, mood, tags, image_urls, created_at")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: false })
-        .limit(500);
-    if (error) throw error;
+    const { rows, complete } = await api<ListResponse<EntryRow>>("/entries");
 
-    const rows = (data ?? []) as EntryRow[];
     for (const row of rows) {
         const local = await db.entries.where("remote_id").equals(row.id).first();
         if (local) {
@@ -145,7 +142,7 @@ export async function pullEntries(userId: string): Promise<void> {
 
     // Deletes from another phone come down too — except unsynced rows.
     // Only when the full list arrived, so half a list never looks like deletions.
-    if (rows.length < 500) {
+    if (complete) {
         const remoteIds = new Set(rows.map((r) => r.id));
         const stale = await db.entries
             .where("user_id")
@@ -234,25 +231,18 @@ interface PrayerRow {
     answered_at: string | null;
 }
 
-async function insertPrayerRemote(
-    userId: string,
-    prayer: Prayer,
-): Promise<{ id: string; created_at: string }> {
-    const { data, error } = await supabase
-        .from("prayers")
-        .insert({
-            user_id: userId,
+async function insertPrayerRemote(prayer: Prayer): Promise<{ id: string; created_at: string }> {
+    const row = await api<PrayerRow>("/prayers", {
+        method: "post",
+        data: {
             title: prayer.title,
             detail: prayer.detail,
             status: prayer.status,
-        })
-        .select("id, created_at")
-        .single();
-    if (error) throw error;
-    return {
-        id: data.id as string,
-        created_at: (data.created_at as string) ?? prayer.created_at,
-    };
+            created_at: prayer.created_at,
+        },
+    });
+
+    return { id: row.id, created_at: row.created_at };
 }
 
 /** Sends unsent changes up. Failures bubble up. */
@@ -267,8 +257,7 @@ export async function pushPrayers(userId: string): Promise<void> {
 
     for (const tomb of tombstones) {
         if (tomb.remote_id) {
-            const { error } = await supabase.from("prayers").delete().eq("id", tomb.remote_id);
-            if (error) throw error;
+            await deleteRemote(`/prayers/${tomb.remote_id}`);
         }
         await db.prayers.delete(tomb.id!);
     }
@@ -281,35 +270,35 @@ export async function pushPrayers(userId: string): Promise<void> {
 
     for (const prayer of pending) {
         if (prayer.remote_id) {
-            const { data, error } = await supabase
-                .from("prayers")
-                .update({
-                    title: prayer.title,
-                    detail: prayer.detail,
-                    status: prayer.status,
-                    answered_at: prayer.answered_at ?? null,
-                })
-                .eq("id", prayer.remote_id)
-                .select("id");
-            if (error) throw error;
-            const touched = ((data ?? []) as { id: string }[]).length;
-            if (touched === 0) {
+            try {
+                await api(`/prayers/${prayer.remote_id}`, {
+                    method: "patch",
+                    data: {
+                        title: prayer.title,
+                        detail: prayer.detail,
+                        status: prayer.status,
+                        answered_at: prayer.answered_at ?? null,
+                    },
+                });
+
+                await db.prayers.update(prayer.id!, {
+                    dirty: 0,
+                    updated_at: nowIso(),
+                });
+            } catch (err) {
+                if (!(err instanceof ApiError) || err.status !== 404) throw err;
+
                 // Gone online (deleted elsewhere) — re-save it so the offline edit survives.
-                const fresh = await insertPrayerRemote(userId, prayer);
+                const fresh = await insertPrayerRemote(prayer);
                 await db.prayers.update(prayer.id!, {
                     remote_id: fresh.id,
                     created_at: fresh.created_at,
                     dirty: 0,
                     updated_at: nowIso(),
                 });
-            } else {
-                await db.prayers.update(prayer.id!, {
-                    dirty: 0,
-                    updated_at: nowIso(),
-                });
             }
         } else {
-            const fresh = await insertPrayerRemote(userId, prayer);
+            const fresh = await insertPrayerRemote(prayer);
             await db.prayers.update(prayer.id!, {
                 remote_id: fresh.id,
                 created_at: fresh.created_at,
@@ -322,15 +311,8 @@ export async function pushPrayers(userId: string): Promise<void> {
 
 /** Pulls the online list down. Offline edits trumps whats in DB. */
 export async function pullPrayers(userId: string): Promise<void> {
-    const { data, error } = await supabase
-        .from("prayers")
-        .select("id, user_id, title, detail, status, created_at, answered_at")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: false })
-        .limit(500);
-    if (error) throw error;
+    const { rows, complete } = await api<ListResponse<PrayerRow>>("/prayers");
 
-    const rows = (data ?? []) as PrayerRow[];
     for (const row of rows) {
         const local = await db.prayers.where("remote_id").equals(row.id).first();
         if (local) {
@@ -362,7 +344,7 @@ export async function pullPrayers(userId: string): Promise<void> {
 
     // Deletes from another phone come down too — except unsynced rows.
     // Only when the full list arrived, so half a list never looks like deletions.
-    if (rows.length < 500) {
+    if (complete) {
         const remoteIds = new Set(rows.map((r) => r.id));
         const stale = await db.prayers
             .where("user_id")
@@ -414,26 +396,19 @@ interface ReadingRow {
     created_at: string;
 }
 
-async function insertReadingRemote(
-    userId: string,
-    reading: Reading,
-): Promise<{ id: string; created_at: string }> {
-    const { data, error } = await supabase
-        .from("readings")
-        .insert({
-            user_id: userId,
+async function insertReadingRemote(reading: Reading): Promise<{ id: string; created_at: string }> {
+    const row = await api<ReadingRow>("/readings", {
+        method: "post",
+        data: {
             date: reading.date,
             reference: reading.reference,
             notes: reading.notes,
             image_urls: reading.image_urls ?? [],
-        })
-        .select("id, created_at")
-        .single();
-    if (error) throw error;
-    return {
-        id: data.id as string,
-        created_at: (data.created_at as string) ?? reading.created_at,
-    };
+            created_at: reading.created_at,
+        },
+    });
+
+    return { id: row.id, created_at: row.created_at };
 }
 
 /** Sends unsent changes up. Failures bubble up. */
@@ -448,8 +423,7 @@ export async function pushReadings(userId: string): Promise<void> {
 
     for (const tomb of tombstones) {
         if (tomb.remote_id) {
-            const { error } = await supabase.from("readings").delete().eq("id", tomb.remote_id);
-            if (error) throw error;
+            await deleteRemote(`/readings/${tomb.remote_id}`);
         }
         await db.readings.delete(tomb.id!);
     }
@@ -462,35 +436,35 @@ export async function pushReadings(userId: string): Promise<void> {
 
     for (const reading of pending) {
         if (reading.remote_id) {
-            const { data, error } = await supabase
-                .from("readings")
-                .update({
-                    date: reading.date,
-                    reference: reading.reference,
-                    notes: reading.notes,
-                    image_urls: reading.image_urls ?? [],
-                })
-                .eq("id", reading.remote_id)
-                .select("id");
-            if (error) throw error;
-            const touched = ((data ?? []) as { id: string }[]).length;
-            if (touched === 0) {
+            try {
+                await api(`/readings/${reading.remote_id}`, {
+                    method: "patch",
+                    data: {
+                        date: reading.date,
+                        reference: reading.reference,
+                        notes: reading.notes,
+                        image_urls: reading.image_urls ?? [],
+                    },
+                });
+
+                await db.readings.update(reading.id!, {
+                    dirty: 0,
+                    updated_at: nowIso(),
+                });
+            } catch (err) {
+                if (!(err instanceof ApiError) || err.status !== 404) throw err;
+
                 // Gone online (deleted elsewhere) — re-save it so the offline edit survives.
-                const fresh = await insertReadingRemote(userId, reading);
+                const fresh = await insertReadingRemote(reading);
                 await db.readings.update(reading.id!, {
                     remote_id: fresh.id,
                     created_at: fresh.created_at,
                     dirty: 0,
                     updated_at: nowIso(),
                 });
-            } else {
-                await db.readings.update(reading.id!, {
-                    dirty: 0,
-                    updated_at: nowIso(),
-                });
             }
         } else {
-            const fresh = await insertReadingRemote(userId, reading);
+            const fresh = await insertReadingRemote(reading);
             await db.readings.update(reading.id!, {
                 remote_id: fresh.id,
                 created_at: fresh.created_at,
@@ -503,16 +477,7 @@ export async function pushReadings(userId: string): Promise<void> {
 
 /** Pulls the online list down. Offline edits trumps whats in DB. */
 export async function pullReadings(userId: string): Promise<void> {
-    const { data, error } = await supabase
-        .from("readings")
-        .select("id, user_id, date, reference, notes, image_urls, created_at")
-        .eq("user_id", userId)
-        .order("date", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(500);
-    if (error) throw error;
-
-    const rows = (data ?? []) as ReadingRow[];
+    const { rows, complete } = await api<ListResponse<ReadingRow>>("/readings");
     for (const row of rows) {
         const local = await db.readings.where("remote_id").equals(row.id).first();
         if (local) {
@@ -544,7 +509,7 @@ export async function pullReadings(userId: string): Promise<void> {
 
     // Deletes from another phone come down too — except unsynced rows.
     // Only when the full list arrived, so half a list never looks like deletions.
-    if (rows.length < 500) {
+    if (complete) {
         const remoteIds = new Set(rows.map((r) => r.id));
         const stale = await db.readings
             .where("user_id")

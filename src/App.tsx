@@ -15,7 +15,7 @@ import { useAuth } from "./hooks/useAuth";
 import { useOnline } from "./hooks/useOnline";
 import { AuthProvider } from "./lib/auth";
 import { buildExport, downloadExport } from "./lib/export";
-import { supabase } from "./lib/supabaseClient";
+import { api, clearToken } from "./lib/apiClient";
 
 interface TabDef {
     id: string;
@@ -117,7 +117,7 @@ const TABS: TabDef[] = [
 ];
 
 function Shell() {
-    const { user, loading } = useAuth();
+    const { user, loading, refresh } = useAuth();
     const online = useOnline();
     const [exporting, setExporting] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -136,7 +136,11 @@ function Shell() {
 
     async function handleSignOut() {
         setMenuOpen(false);
-        await supabase.auth.signOut();
+        try {
+            await api<void>("/auth/logout", { method: "post" });
+        } catch {}
+        clearToken();
+        await refresh();
     }
 
     useEffect(() => {
@@ -216,7 +220,7 @@ function Shell() {
                     </button>
                     <button
                         type="button"
-                        onClick={() => supabase.auth.signOut()}
+                        onClick={handleSignOut}
                         className="btn btn-sm btn-ghost signout hide-on-mobile"
                     >
                         Sign out

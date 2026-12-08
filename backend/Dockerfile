@@ -1,11 +1,13 @@
 FROM php:8.5-apache
 
 # System packages + PHP extensions the app needs.
+# OPcache is built statically into the official PHP 8.5 image, so it must NOT
+# be passed to docker-php-ext-install (there is no shared .so to install).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libpq-dev \
         libzip-dev \
         unzip \
-    && docker-php-ext-install pdo_pgsql pgsql zip opcache \
+    && docker-php-ext-install pdo_pgsql pgsql zip \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

@@ -9,7 +9,7 @@ class Entry extends Model
 {
     use HasUuids;
 
-    protected $fillable = ['body', 'mood', 'tags', 'image_urls', 'created_at'];
+    protected $fillable = ['body', 'mood', 'tags', 'image_urls', 'created_at', 'user_id', 'legacy_id'];
 
     protected function casts(): array
     {

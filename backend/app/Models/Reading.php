@@ -9,7 +9,7 @@ class Reading extends Model
 {
     use HasUuids;
 
-    protected $fillable = ['date', 'reference', 'notes', 'image_urls', 'created_at'];
+    protected $fillable = ['date', 'reference', 'notes', 'image_urls', 'created_at', 'user_id', 'legacy_id'];
 
     protected function casts(): array
     {

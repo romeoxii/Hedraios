@@ -218,8 +218,12 @@ class ImportExport extends Command
                 }
 
                 $filename = Str::uuid().".{$ext}";
-                $stored = $disk->put($prefix.$filename, $content);
-                $paths[] = $stored;
+                if (! $disk->put($prefix.$filename, $content)) {
+                    $this->warn("Failed to upload {$url}");
+
+                    continue;
+                }
+                $paths[] = $prefix.$filename;
             } catch (\Throwable $e) {
                 $this->warn("Error downloading {$url}: {$e->getMessage()}");
             }

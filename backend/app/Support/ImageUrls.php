@@ -2,10 +2,28 @@
 
 namespace App\Support;
 
+use DateTimeInterface;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
 
 class ImageUrls
 {
+    /**
+     * The disk images are stored on.
+     */
+    public static function disk(): FilesystemAdapter
+    {
+        return Storage::disk(config('hedraios.image_disk'));
+    }
+
+    /**
+     * When signed image URLs should expire.
+     */
+    public static function expiry(): DateTimeInterface
+    {
+        return now()->addMinutes((int) config('hedraios.image_url_ttl_minutes'));
+    }
+
     /**
      * Turn stored image paths into temporary, signed URLs the browser can use.
      *
@@ -14,32 +32,41 @@ class ImageUrls
      */
     public static function sign(array $paths): array
     {
-        $disk = Storage::disk('local');
-
         return array_map(
-            fn(string $path) => $disk->temporaryUrl($path, now()->addMinutes(60)),
+            fn (string $path) => self::disk()->temporaryUrl($path, self::expiry()),
             $paths,
         );
     }
 
+    /**
+     * Reduce signed URLs or bare paths back to the stored `images/{user}/...`
+     * path, rejecting anything that belongs to another user.
+     *
+     * @param  array<int, string>  $values
+     * @return array<int, string>
+     */
     public static function normalize(array $values, string $userId): array
     {
-        $prefix = "images/{$userId}/";
+        $marker = "images/{$userId}/";
 
-        return array_map(function (string $value) use ($prefix) {
+        return array_map(function (string $value) use ($marker) {
             $path = parse_url($value, PHP_URL_PATH);
 
-            if ($path === false || $path === null) {
+            if (! is_string($path)) {
                 abort(422, 'Invalid image path.');
             }
 
-            $path = ltrim($path, '/');
+            // Local URLs look like `/storage/images/4/...`, while S3 / R2
+            // URLs may include a bucket segment before the same marker.
+            $position = strpos(ltrim($path, '/'), $marker);
 
-            if (str_starts_with($path, 'storage/')) {
-                $path = substr($path, strlen('storage/'));
+            if ($position === false) {
+                abort(422, 'Invalid image path.');
             }
 
-            if (str_contains($path, '..') || ! str_starts_with($path, $prefix)) {
+            $path = substr(ltrim($path, '/'), $position);
+
+            if (str_contains($path, '..')) {
                 abort(422, 'Invalid image path.');
             }
 

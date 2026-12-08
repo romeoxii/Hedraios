@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Support\ImageUrls;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rules\File;
 
 class ImageUploadController extends Controller
@@ -15,11 +14,13 @@ class ImageUploadController extends Controller
             'image' => ['required', File::types(['jpeg', 'png', 'webp'])->max(10240)],
         ]);
 
-        $path = $data['image']->store('images/' . $request->user()->id, 'local');
+        $disk = config('hedraios.image_disk');
+
+        $path = $data['image']->store('images/'.$request->user()->id, $disk);
 
         return response()->json([
             'path' => $path,
-            'url' => Storage::disk('local')->temporaryUrl($path, now()->addMinutes(60)),
+            'url' => ImageUrls::disk()->temporaryUrl($path, ImageUrls::expiry()),
         ], 201);
     }
 
@@ -32,7 +33,7 @@ class ImageUploadController extends Controller
         // ownership check: foreign prefix → 422, signed URL → bare path.
         $path = ImageUrls::normalize([$data['path']], $request->user()->id)[0];
 
-        Storage::disk('local')->delete($path);
+        ImageUrls::disk()->delete($path);
 
         return response()->noContent();
     }

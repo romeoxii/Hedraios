@@ -3,9 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Reading;
-use Illuminate\Http\Request;
 use App\Support\ImageUrls;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\Request;
 
 class ReadingController extends Controller
 {
@@ -27,7 +26,7 @@ class ReadingController extends Controller
             'reference' => ['required', 'string', 'max:150'],
             'notes' => ['nullable', 'string', 'max:20000'],
             'image_urls.*' => ['sometimes', 'string'],
-            'image_urls' => ['array']
+            'image_urls' => ['array'],
         ]);
 
         $data['notes'] ??= '';
@@ -70,7 +69,7 @@ class ReadingController extends Controller
         $reading->update($data);
 
         $newPaths = $reading->image_urls ?? [];
-        Storage::disk('local')->delete(array_values(array_diff($oldPaths, $newPaths)));
+        ImageUrls::disk()->delete(array_values(array_diff($oldPaths, $newPaths)));
         $reading->image_urls = ImageUrls::sign($newPaths);
 
         return response()->json($reading);
@@ -86,7 +85,7 @@ class ReadingController extends Controller
 
         $reading->delete();
 
-        Storage::disk('local')->delete($paths);
+        ImageUrls::disk()->delete($paths);
 
         return response()->noContent();
     }

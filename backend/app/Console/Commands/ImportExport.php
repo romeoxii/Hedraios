@@ -6,10 +6,10 @@ use App\Models\Entry;
 use App\Models\Prayer;
 use App\Models\Reading;
 use App\Models\User;
+use App\Support\ImageUrls;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class ImportExport extends Command
@@ -159,7 +159,7 @@ class ImportExport extends Command
     }
 
     /**
-     * Download images from URLs, store on local disk, return array of bare paths.
+     * Download images from URLs, store on the image disk, return bare paths.
      * Handles:
      *  - Supabase public URL
      *  - Laravel signed URL
@@ -168,7 +168,7 @@ class ImportExport extends Command
     private function downloadImages(array $urls, int $userId): array
     {
         $paths = [];
-        $disk = Storage::disk('local');
+        $disk = ImageUrls::disk();
         $prefix = "images/{$userId}/";
 
         foreach ($urls as $url) {

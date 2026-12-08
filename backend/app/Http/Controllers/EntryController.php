@@ -3,9 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Entry;
-use Illuminate\Http\Request;
 use App\Support\ImageUrls;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\Request;
 
 class EntryController extends Controller
 {
@@ -20,8 +19,6 @@ class EntryController extends Controller
         $rows->each(function (Entry $row) {
             $row->image_urls = ImageUrls::sign($row->image_urls ?? []);
         });
-
-
 
         return response()->json(['rows' => $rows, 'complete' => $rows->count() < 500]);
     }
@@ -52,6 +49,7 @@ class EntryController extends Controller
         $entry = $request->user()->entries()->create($data);
         $entry->refresh();
         $entry->image_urls = ImageUrls::sign($entry->image_urls ?? []);
+
         return response()->json($entry, 201);
     }
 
@@ -86,15 +84,13 @@ class EntryController extends Controller
             $data['image_urls'] = ImageUrls::normalize($data['image_urls'], $request->user()->id);
         }
 
-
-
         $oldPaths = $entry->image_urls ?? [];              // before update
         // update row
 
         $entry->update($data);
 
         $newPaths = $entry->image_urls ?? [];
-        Storage::disk('local')->delete(array_values(array_diff($oldPaths, $newPaths)));
+        ImageUrls::disk()->delete(array_values(array_diff($oldPaths, $newPaths)));
         $entry->image_urls = ImageUrls::sign($newPaths);
 
         // return response
@@ -114,7 +110,8 @@ class EntryController extends Controller
 
         $entry->delete();
 
-        Storage::disk('local')->delete($paths);
+        ImageUrls::disk()->delete($paths);
+
         return response()->noContent();
     }
 }

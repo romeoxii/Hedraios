@@ -12,7 +12,6 @@ export default defineConfig({
                 // and phones cache the rest separately.
                 manualChunks(id: string) {
                     if (!id.includes("node_modules")) return undefined;
-                    if (id.includes("@supabase")) return "supabase";
                     if (id.includes("dexie")) return "dexie";
                     if (id.includes("framer-motion")) return "motion";
                     if (id.includes("date-fns")) return "dates";

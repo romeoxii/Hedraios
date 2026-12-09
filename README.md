@@ -2,51 +2,52 @@
 
 Daily documentation + faith tracking. A minimal, calm, offline-first PWA:
 multiple journal entries per day (body + mood + tags), a prayer tracker
-(active/answered), and a scripture reading log — all synced to Supabase.
+(active/answered), and a scripture reading log — all synced to a self-hosted
+Laravel API.
 
 ## Stack
 
 - Vite + React 19 + TypeScript
 - Tailwind CSS v4, Framer Motion, date-fns
-- Dexie (IndexedDB, offline-first source of truth) + Supabase (auth + sync)
+- Dexie (IndexedDB, offline-first source of truth) + Laravel API (auth + sync)
+- Laravel + Sanctum on PostgreSQL, Backblaze B2 for images, Resend for email
 - vite-plugin-pwa (installable, offline shell), Oxlint
 
 ## Getting started
 
-Prerequisites: Node 20+ and (on Windows) `bun` — the repo was built with Bun,
-but `npm` works too.
+Prerequisites: Node 20+, Bun (or npm), plus PHP 8.3+ and Composer for the API.
 
 ```bash
-npm install
+bun install        # or npm install
 ```
 
-Create a `.env` file (never committed — see `.gitignore`):
+Create a `.env` file for the frontend (never committed — see `.gitignore`):
 
 ```bash
-VITE_SUPABASE_URL=https://<your-project>.supabase.co
-VITE_SUPABASE_ANON_KEY=<your-anon-key>
+VITE_API_URL=http://127.0.0.1:8000   # optional in dev; this is the default
 ```
 
-Apply the backend schema once in Supabase Dashboard → SQL Editor
-(run the whole file; it is idempotent):
+Run the API (`backend/`) locally:
 
 ```bash
-# file: supabase/schema.sql
+cd backend
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
+php artisan serve            # http://127.0.0.1:8000
 ```
 
-It creates `entries`, `prayers`, `readings` with owner-only RLS policies
-(`auth.uid() = user_id`) **and** the required `GRANT … TO authenticated`
-role privileges (tables made via SQL Editor get none by default — without
-them every write fails with `42501 permission denied`).
-
-Enable **Authentication → Providers → Email** with magic-link/OTP sign-in,
-and add your dev origin (e.g. `http://localhost:5173`) to redirect URLs.
+Locally you only need SQLite and `MAIL_MAILER=log`: the sign-in link and 6-digit
+code are written to `backend/storage/logs/laravel.log`. Production swaps in
+Neon Postgres, B2 and Resend via environment variables — see
+`backend/.env.example`.
 
 ```bash
-npm run dev      # start dev server
-npm run build    # tsc -b && vite build (also emits the PWA service worker)
-npm run lint     # oxlint
-npm run preview  # preview the production build
+bun run dev      # start dev server
+bun run build    # tsc -b && vite build (also emits the PWA service worker)
+bun run lint     # oxlint
+bun run preview  # preview the production build
 ```
 
 ## How it works
@@ -57,19 +58,22 @@ npm run preview  # preview the production build
   per-section hues (Today violet, Prayers amber, Readings teal) tint active
   tabs, pills, and labels; tag chips get stable hashed pastels. Theme is
   user-controlled (`useTheme`: light/dark toggle in the header, OS default
-  until picked, persisted, no first-paint flash). Buttons follow Supabase
-  language: small, thin-ring bordered, green primary, red-tint danger;
+  until picked, persisted, no first-paint flash). Buttons are small,
+  thin-ring bordered, green primary, red-tint danger;
   deletes confirm through a modal dialog (Escape/outside-click cancels).
 
-- **Auth day-1**: magic-link gate (`src/components/AuthGate.tsx`,
-  `src/lib/auth*.tsx`, `src/hooks/useAuth.ts`). Expired/used links show
-  the redirect error instead of failing silently.
+- **Auth**: magic-link email plus a 6-digit code (`src/components/AuthGate.tsx`,
+  `src/lib/auth*.tsx`, `src/hooks/useAuth.ts`). The link signs you in on the
+  web; the code exists because an installed PWA has its own storage, so a link
+  opened in the browser cannot sign the app in. The code is hashed at rest,
+  expires in 15 minutes, allows five attempts and is single use; tokens last
+  90 days. Expired/used links and wrong codes fail with a clear message.
 - Render crashes are caught by `ErrorBoundary` (`main.tsx`) with a
-  try-again/reload fallback; data stays safe in Dexie + Supabase.
-- Vendor libs are code-split (react/supabase/dexie/motion/dates) so the
+  try-again/reload fallback; data stays safe in Dexie and on the server.
+- Vendor libs are code-split (react/dexie/motion/dates) so the
   main chunk stays small and caches independently in the PWA precache.
 - **Offline-first**: every write goes to Dexie immediately (`dirty: 1`),
-  then pushes to Supabase in the background; pulls merge remote rows while
+  then pushes to the API in the background; pulls merge remote rows while
   local dirty rows win (`src/lib/sync.ts`, `src/hooks/use*`). Every hook
   also resyncs on the browser `online` event, so reconnecting catches up
   without waiting for your next tap.
@@ -98,12 +102,32 @@ npm run preview  # preview the production build
   readings as `hedraios-export-DATE.json` (sync metadata stripped,
   deleted rows excluded) — your data, your file.
 
+## Deployment
+
+- **Frontend** — Vercel, static build. Set `VITE_API_URL` to the API origin as
+  a plain (non-sensitive) variable: `VITE_*` values are inlined into the public
+  client bundle.
+- **API** — Render free plan, Docker image from `backend/Dockerfile`. The
+  entrypoint binds Render's `$PORT`, caches config and runs `migrate --force`
+  on boot. `backend/docker-entrypoint.sh` is the place to look if a deploy
+  boots but the API does not answer.
+- **Database** — Neon Postgres (free). Use the direct host (no `-pooler`) and
+  `DB_SSLMODE=require`.
+- **Images** — Backblaze B2 private bucket over the S3-compatible API. The
+  database stores bare paths (`images/{userId}/…`); reads return 7-day signed
+  URLs, so nothing public is exposed.
+- **Email** — Resend (`MAIL_MAILER=resend`). The same email carries the link
+  and the 6-digit code, which keeps both browser and installed-app sign-in
+  working on every platform.
+
 ## Project layout
 
 ```
-supabase/schema.sql      # tables + RLS + GRANTs (run once in dashboard)
-supabase/email-templates # magic-link + confirm-signup (paste into dashboard)
-src/lib/                 # supabaseClient, Dexie db, sync, streak, reading, toast, export
+backend/                 # Laravel JSON API (auth, sync, images)
+backend/app/Http/        # controllers: entries, prayers, readings, images, auth
+backend/app/Console/     # app:import-export (legacy data + images)
+backend/Dockerfile       # Render image: PHP 8.5 + Apache
+src/lib/                 # apiClient, Dexie db, sync, streak, reading, toast, export
 src/hooks/               # useAuth, useEntries, usePrayers, useReadings, useOnline, useStats, useTheme
 src/components/          # AuthGate, Timeline, Notes, Prayers, Readings, ReaderView, etc.
 src/App.tsx              # auth gate + header + adaptive nav + routes

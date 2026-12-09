@@ -34,8 +34,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 <section className="mx-auto flex min-h-[70svh] w-full max-w-sm flex-col justify-center px-6 py-12 text-center">
                     <h1 className="section-title text-2xl">Something went wrong</h1>
                     <p className="meta mt-2" style={{ fontSize: "0.9375rem" }}>
-                        The app hit an unexpected error. Your saved entries are safe — they live in
-                        local storage and Supabase.
+                        The app hit an unexpected error. Your saved entries are safe — they live on
+                        this device and on the server.
                     </p>
                     <div className="mt-6 flex justify-center gap-3">
                         <button

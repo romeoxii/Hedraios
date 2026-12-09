@@ -37,6 +37,7 @@ Route::delete('/readings/{reading}', [ReadingController::class, 'destroy'])->mid
 // auth routes
 
 Route::post('/auth/magic-link', [AuthController::class, 'requestLink'])->middleware('throttle:5,1');
+Route::post('/auth/code', [AuthController::class, 'verifyCode'])->middleware('throttle:10,1');
 Route::get('/auth/verify/{user}', [AuthController::class, 'verify'])->middleware('signed')->name('auth.verify');
 Route::post('/auth/logout', [AuthController::class, 'logout'])->middleware('auth:sanctum');
 

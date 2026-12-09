@@ -17,7 +17,7 @@ class MagicLink extends Mailable
     /**
      * Create a new message instance.
      */
-    public function __construct(string $url)
+    public function __construct(string $url, public string $code)
     {
         $this->url = $url;
     }

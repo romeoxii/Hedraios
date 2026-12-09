@@ -1,15 +1,17 @@
 <x-mail::message>
 # Welcome to Hedraios
 
-Please click the button below to log in to your account.
+Click the button to sign in from a browser:
 
 <x-mail::button :url="$url">
-Log in to Hedraios
+Sign in to Hedraios
 </x-mail::button>
 
-Or paste this link into your browser:
+Signing in from the installed app? Enter this code instead:
 
-{{ $url }}
+# {{ $code }}
+
+The link and the code expire in 15 minutes.
 
 Thanks,<br>
 {{ config('app.name') }}

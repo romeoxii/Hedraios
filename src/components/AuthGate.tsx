@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { api, ApiError } from "../lib/apiClient";
+import { api, ApiError, setToken } from "../lib/apiClient";
+import { useAuth } from "../hooks/useAuth";
 import { ThemeToggle } from "./ThemeToggle";
 
 function maskEmail(email: string): string {
@@ -11,11 +12,14 @@ function maskEmail(email: string): string {
 }
 
 export function AuthGate({ onBack }: { onBack?: () => void }) {
+    const { refresh } = useAuth();
     const [email, setEmail] = useState("");
     const [sent, setSent] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [cooldown, setCooldown] = useState(0);
+    const [code, setCode] = useState("");
+    const [codeBusy, setCodeBusy] = useState(false);
     const cooldownTimer = useRef<number | null>(null);
     const emailEmpty = !email.trim();
 
@@ -51,6 +55,32 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
             );
         } finally {
             setBusy(false);
+        }
+    }
+
+    async function submitCode(e: FormEvent) {
+        e.preventDefault();
+        if (code.length !== 6 || codeBusy) return;
+        setCodeBusy(true);
+        setError("");
+
+        try {
+            const res = await api<{ token: string }>("/auth/code", {
+                method: "post",
+                data: { email: email.trim(), code },
+            });
+            setToken(res.token);
+            await refresh();
+        } catch (err) {
+            setError(
+                err instanceof ApiError && err.status === 429
+                    ? "Too many attempts — try again in a minute."
+                    : err instanceof ApiError && err.status === 422
+                      ? "That code is invalid or has expired."
+                      : "Something went wrong.",
+            );
+        } finally {
+            setCodeBusy(false);
         }
     }
 
@@ -133,12 +163,45 @@ export function AuthGate({ onBack }: { onBack?: () => void }) {
                             Check your email
                         </p>
                         <p className="meta mt-2" style={{ fontSize: "0.875rem" }}>
-                            We sent a sign-in link to{" "}
+                            We sent a sign-in link and a 6-digit code to{" "}
                             <strong style={{ color: "var(--text)" }}>
                                 {maskEmail(email.trim())}
                             </strong>
-                            . Click it to sign in. The link expires in 15 minutes.
+                            . Open the link in a browser, or enter the code below if you are in the
+                            installed app. Both expire in 15 minutes.
                         </p>
+                        <form onSubmit={submitCode} className="mt-5 flex w-full flex-col gap-3">
+                            <input
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                placeholder="6-digit code"
+                                aria-label="Six-digit sign-in code"
+                                value={code}
+                                onChange={(e) =>
+                                    setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                                }
+                                className="field text-center"
+                                style={{
+                                    borderRadius: "14px",
+                                    padding: "0.65rem 1rem",
+                                    letterSpacing: "0.3em",
+                                    fontSize: "1.05rem",
+                                }}
+                            />
+                            <button
+                                type="submit"
+                                disabled={code.length !== 6 || codeBusy}
+                                className="btn btn-primary w-full font-semibold"
+                                style={{
+                                    borderRadius: "999px",
+                                    padding: "0.65rem 1rem",
+                                    fontSize: "0.9375rem",
+                                }}
+                            >
+                                {codeBusy ? "Signing in…" : "Sign in with code"}
+                            </button>
+                        </form>
                         <p className="meta mt-4" style={{ fontSize: "0.8125rem" }}>
                             No link yet?{" "}
                             <button
